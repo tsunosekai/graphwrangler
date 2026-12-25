@@ -37,6 +37,7 @@ import {
 import { ENGINE_ACTOR, VIA } from "./actor.js";
 import { aiExecutorName, runAiExecutor } from "./executor.js";
 import { truncate, withSubSteps } from "./format.js";
+import { laneBusy, startJob } from "./jobs.js";
 import { log } from "./log.js";
 import type { Actor, DecisionAnswer, DecisionRequest, Message, Node, NodePatch, Run } from "./types.js";
 
@@ -907,6 +908,7 @@ export async function tickRetro(nodes: Node[]): Promise<boolean> {
   if (!startupScanned) await scanAwaitingOnStartup(nodes, runs);
 
   if (await tickAwaiting(nodes, runs)) return true;
+  if (laneBusy("retro")) return false; // 振り返りは1件ずつ
 
   const byId = new Map(nodes.map((n) => [n.id, n]));
   for (;;) {
@@ -957,13 +959,13 @@ export async function tickRetro(nodes: Node[]): Promise<boolean> {
     // 自動は1回だけ（済みの印があれば繰り返さない）。手動はやり直してよい
     if (!manual && phase.phase === "final") continue;
     inFlight.add(run.id);
-    try {
-      await runRetro(run, page, nodes);
-    } catch (err) {
-      log(`振り返りで例外: run=${run.id} ${String(err)}`);
-    } finally {
-      inFlight.delete(run.id);
-    }
+    startJob({ lane: "retro", nodeId: page.id, runId: run.id }, async () => {
+      try {
+        await runRetro(run, page, nodes);
+      } finally {
+        inFlight.delete(run.id);
+      }
+    });
     return true;
   }
 }

@@ -2,6 +2,7 @@
 // サーバが再起動して別の版になったら、エンジンも降りて新しいコードで上がり直す。
 // 自分から再起動はしない（それはプロセス管理の仕事）ので、監視されていない環境では
 // 降りずにそのまま回り続ける——落ちたきり戻らないほうが困るため
+import { busySnapshot } from "./jobs.js";
 import { log } from "./log.js";
 
 let seenServerVersion: string | null = null;
@@ -21,6 +22,8 @@ export function noteServerVersion(version: string | null): void {
     return;
   }
   if (seenServerVersion === version) return;
+  // 実行中の AI・スクリプトを道連れにしない。終わったあとの heartbeat で改めて降りる
+  if (supervised() && busySnapshot().length > 0) return;
   log(`サーバのアプリ版が ${seenServerVersion} → ${version} に変わりました`);
   seenServerVersion = version;
   if (!supervised()) {

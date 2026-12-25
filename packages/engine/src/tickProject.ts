@@ -6,6 +6,7 @@ import { MAX_AUTO_RETRIES, buildAiQuestionRequest, parseAiQuestion, shouldAutoRe
 import { extractGwMarkers } from "./context.js";
 import { autoRetryCounts, launchExecutor } from "./executor.js";
 import { truncate, withSubSteps } from "./format.js";
+import { hasExecSlot, startJob } from "./jobs.js";
 import { log } from "./log.js";
 import {
   buildFailureRecoveryRequest,
@@ -194,7 +195,8 @@ export async function tickProject(nodes: Node[]): Promise<boolean> {
       log(`不可逆ノードの承認カードを開いた: id=${action.node.id} title=${action.node.title}`);
       return true;
     case "execute":
-      await executeNode(nodes, action.node);
+      if (!hasExecSlot()) return false;
+      startJob({ lane: "exec", nodeId: action.node.id, runId: null }, () => executeNode(nodes, action.node));
       return true;
     case "none":
       return false;

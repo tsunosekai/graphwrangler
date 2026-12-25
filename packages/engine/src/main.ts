@@ -5,6 +5,7 @@
 import { tick } from "./index.js";
 
 import { startAwakeWatch } from "./awake.js";
+import { idle } from "./jobs.js";
 import { log } from "./log.js";
 import { engineConfig, engineMode, refreshEngineConfig, refreshWorkspaceInfo } from "./settings.js";
 
@@ -14,11 +15,11 @@ import { engineConfig, engineMode, refreshEngineConfig, refreshWorkspaceInfo } f
 // 呼んだとき、そのアプリまで「素の Node」として起動して壊れる
 delete process.env.ELECTRON_RUN_AS_NODE;
 
-const INTERVAL_MS = Number(process.env.GW_ENGINE_INTERVAL_MS ?? 5000);
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+/** 手が空いているときの見回り間隔。人間が「完了」を押してから次が始まるまでの待ちになる */
+const INTERVAL_MS = Number(process.env.GW_ENGINE_INTERVAL_MS ?? 1000);
+/** 何か処理した周が続くときの間隔。同じ処理が空回りしても CPU を食い潰さないよう、続きすぎたら間を置く */
+const BUSY_INTERVAL_MS = 50;
+const MAX_BUSY_STREAK = 20;
 
 async function main(): Promise<void> {
   const url = process.env.GRAPHWRANGLER_URL ?? "http://localhost:8770";
@@ -28,13 +29,16 @@ async function main(): Promise<void> {
   log(
     `graphwrangler engine 起動: url=${url} interval=${INTERVAL_MS}ms mode=${engineMode} cliPath=${engineConfig.cliPath} model=${engineConfig.model}`,
   );
+  let streak = 0;
   for (;;) {
+    let worked = false;
     try {
-      await tick();
+      worked = await tick();
     } catch (err) {
       log(`tick失敗（次周に持ち越し）: ${String(err)}`);
     }
-    await sleep(INTERVAL_MS);
+    streak = worked ? streak + 1 : 0;
+    await idle(worked && streak <= MAX_BUSY_STREAK ? BUSY_INTERVAL_MS : INTERVAL_MS);
   }
 }
 

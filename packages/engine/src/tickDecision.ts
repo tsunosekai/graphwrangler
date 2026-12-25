@@ -4,6 +4,7 @@ import { decideNode, openRequest, patchNode } from "./api.js";
 import { ENGINE_ACTOR, VIA } from "./actor.js";
 import { buildDecisionRequest, selectDecisionAction } from "./decision.js";
 import { executeDecisionCore } from "./executor.js";
+import { hasExecSlot, startJob } from "./jobs.js";
 import { log } from "./log.js";
 import { buildFailureRecoveryRequest, isRunManagedMember, triggerPageIds } from "./pick.js";
 import { demoteToDraft } from "./tickProject.js";
@@ -61,7 +62,8 @@ export async function tickDecision(nodes: Node[]): Promise<boolean> {
     case "execute-script":
     case "execute-ai": {
       const node = action.node;
-      await executeDecisionCore(node, {
+      if (!hasExecSlot()) return false;
+      startJob({ lane: "exec", nodeId: node.id, runId: null }, () => executeDecisionCore(node, {
         logLabel: "分岐",
         logWhere: `id=${node.id}`,
         onFailure: async (reason) => {
@@ -70,7 +72,7 @@ export async function tickDecision(nodes: Node[]): Promise<boolean> {
         decide: async (choice, actor) => {
           await decideNode(node.id, choice, actor, VIA);
         },
-      });
+      }));
       return true;
     }
   }

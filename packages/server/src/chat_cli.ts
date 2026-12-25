@@ -132,7 +132,7 @@ const CLAUDE_AUTH_FAILURE_RE =
 
 export function explainClaudeCliFailure(raw: string): string {
   if (!CLAUDE_AUTH_FAILURE_RE.test(raw)) return raw;
-  return `${raw}\n→ AI（claude CLI）のログインが切れています。サーバ側で \`claude setup-token\` を実行し、発行された長期トークンを環境変数 CLAUDE_CODE_OAUTH_TOKEN に設定して GraphWrangler を再起動してください（ブラウザログインのセッションは期限切れ後に自動更新できません）。`;
+  return `${raw}\n→ AI（claude CLI）のログインが切れています。サーバ側で \`claude setup-token\` を実行し、発行された長期トークンを環境変数 CLAUDE_CODE_OAUTH_TOKEN に設定して GraphWrangler を再起動してください。デスクトップ版は、トークンをコピーしてトレイの「AI の長期トークンを登録」を選びます（ブラウザログインのセッションは期限切れ後に自動更新できません）。`;
 }
 
 function sseChunk(data: unknown): string {

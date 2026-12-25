@@ -18,6 +18,8 @@ const api = vi.hoisted(() => ({
   decideNode: vi.fn(),
   openRequest: vi.fn(),
   listPageRuns: vi.fn(),
+  getRun: vi.fn(),
+  listAllRuns: vi.fn(),
   runTriggerNode: vi.fn(),
   patchRunItem: vi.fn(),
   patchRunContext: vi.fn(),
@@ -143,7 +145,13 @@ function engineSettings(mode: "cli" | "api" = "cli") {
 /** index.ts を読み直して tick を取り出す（設定・チェック時刻などのモジュール状態を
  *  テスト間で持ち越さないため） */
 async function loadTick(): Promise<() => Promise<void>> {
-  return (await import("../src/index.js")).tick;
+  const { tick } = await import("../src/index.js");
+  const { drainJobs } = await import("../src/jobs.js");
+  // 実行は裏で始まるので、終わりまで待ってから結果を見る
+  return async () => {
+    await tick();
+    await drainJobs();
+  };
 }
 
 beforeEach(() => {
@@ -157,6 +165,7 @@ beforeEach(() => {
   api.getState.mockResolvedValue({ nodes: [], now: "2026-01-01T02:00:00Z" });
   api.getThread.mockResolvedValue({ messages: [] as Message[] });
   api.listPageRuns.mockResolvedValue([]);
+  api.listAllRuns.mockResolvedValue([]);
   api.patchNode.mockResolvedValue({});
   api.patchRunItem.mockResolvedValue({});
   api.patchRunContext.mockResolvedValue({});
@@ -431,5 +440,62 @@ describe("tick: トリガー層", () => {
 
     expect(exec.runClaude).toHaveBeenCalledTimes(1);
     expect(api.runTriggerNode).not.toHaveBeenCalled();
+  });
+});
+
+// 2026-12-25「前のノードが終わったら次のノードが即実行されるように」
+describe("tick: 長い実行がほかを塞がない", () => {
+  const ai = (id: string, extra: Partial<Node> = {}) =>
+    node({ id, group: "page-1", executor: "ai", impl: { type: "doc", text: "手順" }, ...extra });
+
+  async function load() {
+    const { tick } = await import("../src/index.js");
+    const jobs = await import("../src/jobs.js");
+    return { tick, ...jobs };
+  }
+
+  it("AI の実行中でも同じランの別の枝を始め、実行中のものは二重に始めない", async () => {
+    const nodes = [...routinePage(), ai("m1"), node({ id: "m2", group: "page-1", impl: { type: "script", command: "b.sh" } })];
+    api.getState.mockResolvedValue({ nodes, now: "2026-01-01T02:00:00Z" });
+    // サーバの返す状態は pending のまま（反映が遅れた想定）
+    api.listPageRuns.mockResolvedValue([run({ m1: item(), m2: item() }, { id: "r1" })]);
+    let finish = (_: unknown) => {};
+    exec.runClaude.mockReturnValue(new Promise((r) => { finish = r; }));
+    exec.runScript.mockReturnValue(new Promise(() => {}));
+
+    const { tick } = await load();
+    for (let i = 0; i < 5; i++) await tick();
+    await vi.waitFor(() => expect(exec.runScript).toHaveBeenCalledTimes(1));
+    expect(exec.runClaude).toHaveBeenCalledTimes(1);
+    finish({ success: true, output: "ok" });
+  });
+
+  it("前準備の間に人間が完了にしたら、次のノードを始め、完了を取り消さない", async () => {
+    const nodes = [...routinePage(), ai("h1", { executor: "human" }), node({ id: "m2", group: "page-1", parents: ["h1"], impl: { type: "script", command: "next.sh" } })];
+    api.getState.mockResolvedValue({ nodes, now: "2026-01-01T02:00:00Z" });
+    api.listPageRuns.mockResolvedValue([run({ h1: item(), m2: item() }, { id: "r1" })]);
+    let finish = (_: unknown) => {};
+    exec.runClaude.mockReturnValue(new Promise((r) => { finish = r; }));
+
+    const { tick, drainJobs } = await load();
+    await tick(); // 前準備が始まる
+    const after = run({ h1: item({ status: "done" }), m2: item() }, { id: "r1" });
+    api.listPageRuns.mockResolvedValue([after]);
+    api.getRun.mockResolvedValue(after);
+    await tick();
+    await vi.waitFor(() => expect(exec.runScript).toHaveBeenCalledTimes(1));
+
+    await vi.waitFor(() => expect(exec.runClaude).toHaveBeenCalledTimes(1));
+    finish({ success: true, output: "準備" });
+    await drainJobs();
+    expect(api.patchRunItem.mock.calls.filter((c) => c[1] === "h1")).toHaveLength(0);
+  });
+
+  it("仕事が終わると idle をその場で切り上げる", async () => {
+    const { startJob, idle } = await load();
+    startJob({ lane: "exec", nodeId: "x", runId: "r" }, async () => {});
+    const t = Date.now();
+    await idle(5000);
+    expect(Date.now() - t).toBeLessThan(1000);
   });
 });

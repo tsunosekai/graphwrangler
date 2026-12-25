@@ -69,6 +69,9 @@ function truncate(text: string, limit: number): string {
   return t.length <= limit ? t : t.slice(0, limit) + "…";
 }
 
+/** 再実行プロンプトに載せる人間の発言の上限（新しいほうから） */
+const MAX_HUMAN_SAYS = 10;
+
 /** question からランの紐付けマーカーを外す（人間向け・再実行プロンプト向けの表示用） */
 function stripRunMarker(text: string): string {
   return text.replace(/\s*\[ラン [^\]]+\]/g, "").trim();
@@ -81,6 +84,8 @@ function stripRunMarker(text: string): string {
  * - **同じ質問への往復（ラリー）は全部つなげる**（2026-08-12）: 人間が選択肢を選ばずに
  *   言葉で聞き返した回答（option=null。design.md 4-④）も、選ぶまでの間に交わした内容が
  *   決定の理由そのものなので落とさない。「聞き返し → …… → 最終的にこれを選んだ」の順で渡す
+ * - 人間がこの会話に書いた発言 → 直近 {@link MAX_HUMAN_SAYS} 件。「〜にして」と書いてから「もう一度」を
+ *   押したのに、指示が渡らず同じ結果になるのを防ぐ（2026-12-25）
  * - 末尾が実行失敗の status → 失敗理由（自動リトライ・failure recovery の再実行で
  *   同じやり方を繰り返さないための文脈）
  */
@@ -113,6 +118,11 @@ export function buildThreadContextLines(messages: Message[]): string[] {
     lines.push(
       `あなたは人間に質問しました:「${stripRunMarker(request.question)}」→ 人間の回答: ${parts.join(" → ")}`,
     );
+  }
+
+  const says = messages.filter((m) => m.kind === "say" && m.author.kind === "human" && m.body.trim());
+  for (const m of says.slice(-MAX_HUMAN_SAYS)) {
+    lines.push(`人間がこの作業の会話に書いた指示・補足: ${truncate(m.body.trim(), 1000)}`);
   }
 
   const lastStatus = [...messages].reverse().find((m) => m.kind === "status");

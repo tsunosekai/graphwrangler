@@ -15,7 +15,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BrowserWindow, Menu, Tray, app, dialog, ipcMain, nativeImage, shell } from "electron";
+import { BrowserWindow, Menu, Tray, app, clipboard, dialog, ipcMain, nativeImage, safeStorage, shell } from "electron";
 import QRCode from "qrcode";
 import {
   findTailscaleIp,
@@ -24,6 +24,7 @@ import {
   saveConfig,
   serverEnv,
 } from "./config.mjs";
+import { loadToken, parseToken, saveToken } from "./token.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const appDir = path.resolve(here, "..");
@@ -36,6 +37,7 @@ app.setAppUserModelId(APP_ID); // Windows のトースト通知に必要
 
 const startHidden = process.argv.includes("--hidden");
 const configFile = path.join(app.getPath("userData"), "config.json");
+const tokenFile = path.join(app.getPath("userData"), "claude-token.json");
 const logDir = path.join(app.getPath("userData"), "logs");
 let config = loadConfig(configFile);
 let port = config.port;
@@ -88,6 +90,8 @@ function childSpec(name) {
     GRAPHWRANGLER_URL: `http://127.0.0.1:${port}`,
     ...(name === "server" ? serverEnv(config, port) : {}),
   };
+  const saved = loadToken(tokenFile, safeStorage);
+  if (saved) env.CLAUDE_CODE_OAUTH_TOKEN = saved.token;
   return { cwd: pkg, args: ["--import", "tsx", entry], env };
 }
 
@@ -325,8 +329,42 @@ function updateConfig(patch) {
   saveConfig(configFile, config);
 }
 
+/** クリップボードの長期トークンを登録する。値は画面にもログにも出さない */
+async function registerToken() {
+  const token = parseToken(clipboard.readText());
+  if (!token) {
+    await dialog.showMessageBox({
+      type: "info",
+      title: "GraphWrangler",
+      message: "トークンがコピーされていません",
+      detail:
+        "ターミナルで claude setup-token を実行し、表示された sk-ant-oat で始まる文字列をコピーしてから、もう一度選んでください。",
+    });
+    return;
+  }
+  try {
+    saveToken(tokenFile, token, safeStorage);
+  } catch (err) {
+    dialog.showErrorBox("GraphWrangler", `トークンを保存できませんでした: ${String(err)}`);
+    return;
+  }
+  clipboard.clear();
+  desktopLog("AI の長期トークンを登録");
+  refreshTray();
+  const { response } = await dialog.showMessageBox({
+    type: "info",
+    title: "GraphWrangler",
+    message: "トークンを登録しました",
+    detail: "サーバとエンジンを再起動すると有効になります。実行中の AI は止まります。",
+    buttons: ["再起動する", "あとで"],
+    cancelId: 1,
+  });
+  if (response === 0) void restartBackend();
+}
+
 function refreshTray() {
   if (!tray) return;
+  const saved = loadToken(tokenFile, safeStorage);
   const alive = (name) => Boolean(procs.get(name)?.child);
   const remote = config.remoteAccess ? remoteUrl() : null;
   tray.setToolTip(
@@ -383,6 +421,12 @@ function refreshTray() {
         },
       },
       { type: "separator" },
+      {
+        label: saved
+          ? `AI の長期トークンを更新…（${new Date(saved.savedAt).toLocaleDateString("ja-JP")} 登録）`
+          : "AI の長期トークンを登録…",
+        click: () => void registerToken(),
+      },
       { label: "サーバとエンジンを再起動", click: () => void restartBackend() },
       { label: "ログのフォルダを開く", click: () => void shell.openPath(logDir) },
       { type: "separator" },

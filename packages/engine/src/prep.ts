@@ -11,6 +11,7 @@ import { getThread, patchNode, postMessage } from "./api.js";
 import { ENGINE_ACTOR, VIA } from "./actor.js";
 import { aiExecutorName, runAiExecutor } from "./executor.js";
 import { truncate, withSubSteps } from "./format.js";
+import { laneBusy, startJob } from "./jobs.js";
 import { log } from "./log.js";
 import { buildIndex, isFrontier, isRunManagedMember, triggerPageIds } from "./pick.js";
 import { threadContextFor } from "./threadContext.js";
@@ -278,6 +279,8 @@ let projectPrepQueue: string[] = [];
 
 /** プロジェクト層の人間ノードの前準備を1件処理する。処理したら true（この周はそこで終える） */
 export async function tickProjectPrep(nodes: Node[]): Promise<boolean> {
+  // 1件ずつ。準備中は差分も取らず、終わってから前回との差を見る（取りこぼさない）
+  if (laneBusy("project-prep")) return false;
   const picked = selectProjectPrep(nodes, triggerPageIds(nodes), prevProjectEligible, projectPrepQueue);
   prevProjectEligible = picked.eligible;
   projectPrepQueue = picked.queue;
@@ -292,6 +295,6 @@ export async function tickProjectPrep(nodes: Node[]): Promise<boolean> {
       return false;
     }
   }
-  await prepareHumanTurn(nodes, null, node);
+  startJob({ lane: "project-prep", nodeId: node.id, runId: null }, () => prepareHumanTurn(nodes, null, node));
   return true;
 }

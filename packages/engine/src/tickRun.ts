@@ -3,6 +3,7 @@
 // 分岐アイテム(kind=decision)は tickRunDecision.ts が担当する。
 import {
   abortRun,
+  getRun,
   getThread,
   openRequest,
   patchRunContext,
@@ -32,6 +33,7 @@ import {
 import { extractGwMarkers } from "./context.js";
 import { autoRetryCounts, launchExecutor } from "./executor.js";
 import { truncate, withSubSteps } from "./format.js";
+import { busySnapshot, hasExecSlot, maskBusyRuns, startJob } from "./jobs.js";
 import { log } from "./log.js";
 import { selectRunAction } from "./pickRun.js";
 import { prepareHumanTurn } from "./prep.js";
@@ -218,6 +220,34 @@ export async function executeRunItem(nodes: Node[], run: Run, node: Node): Promi
   log(`ラン実行失敗: run=${run.id} node=${node.id} reason=${reason}`);
 }
 
+/** ランのアイテムの実行を裏で始める。枠が埋まっていれば始めずに false（次の周で拾い直す） */
+function launchRunItem(nodes: Node[], run: Run, node: Node): boolean {
+  if (!hasExecSlot()) return false;
+  startJob({ lane: "exec", nodeId: node.id, runId: run.id }, () => executeRunItem(nodes, run, node));
+  return true;
+}
+
+/** 前準備をして「あなたの番」へ上げる。準備の間に人間が完了・飛ばす等で先へ進めていたら触らない
+ *  （2026-12-25: 準備中に完了にしたノードを waiting へ戻していた） */
+async function giveHumanTurn(nodes: Node[], run: Run, node: Node): Promise<void> {
+  if (node.prep !== false) {
+    await prepareHumanTurn(nodes, run, node);
+    const current = await getRun(run.id);
+    if (current.status !== "running" || current.items[node.id]?.status !== "pending") {
+      log(`準備の間に進んでいたため番は上げない: run=${run.id} node=${node.id}`);
+      return;
+    }
+  }
+  await patchRunItem(
+    run.id,
+    node.id,
+    { status: "waiting", note: HUMAN_TURN_WAITING_NOTE },
+    ENGINE_ACTOR,
+    VIA,
+  );
+  log(`あなたの番へ: run=${run.id} node=${node.id} title=${node.title}`);
+}
+
 /** ランを持ちうる「ページ」の id 一覧: kind=goal のノード、または他ノードから group として
  *  参照されているノード。packages/mcp/src/index.ts の state_get の pages 算出と同じ考え方 */
 function pageIds(nodes: Node[]): string[] {
@@ -299,8 +329,7 @@ async function tickRunApprovals(nodes: Node[], runs: Run[]): Promise<boolean> {
       );
       return true;
     case "execute":
-      await executeRunItem(nodes, action.run, action.node);
-      return true;
+      return launchRunItem(nodes, action.run, action.node);
     case "skip":
       await patchRunItem(
         action.run.id,
@@ -423,8 +452,7 @@ async function tickRunAiQuestions(nodes: Node[], runs: Run[]): Promise<boolean> 
       log(`AI質問の回答で中止(dropped): run=${run.id} node=${node.id} title=${node.title}`);
       return true;
     }
-    await executeRunItem(nodes, run, node);
-    return true;
+    return launchRunItem(nodes, run, node);
   }
   return false;
 }
@@ -433,7 +461,8 @@ async function tickRunAiQuestions(nodes: Node[], runs: Run[]): Promise<boolean> 
  *  承認待ちアイテムの回答チェックをランの通常実行候補選択より先に行う。通常タスクの実行候補が
  *  無ければ分岐アイテム(kind=decision)を見る。処理したら true（振り返りは何もしなかった周だけ回す） */
 export async function tickRunItem(nodes: Node[]): Promise<boolean> {
-  const runningRuns = await fetchRunningRuns(nodes);
+  const busy = busySnapshot(); // 取得より先に取る（jobs.ts の約束）
+  const runningRuns = maskBusyRuns(await fetchRunningRuns(nodes), busy);
   if (runningRuns.length === 0) return false;
 
   if (await tickRunApprovals(nodes, runningRuns)) return true;
@@ -460,19 +489,13 @@ export async function tickRunItem(nodes: Node[]): Promise<boolean> {
       // その前に AI が前準備をして、結果をこのノードのチャットへ発言する（3.18。node.prep=false
       // なら呼ばない。古いサーバは prep を返さないので undefined は「する」扱い）。準備の間
       // アイテムは pending のまま——通知は準備が済んでから鳴らしたい。失敗しても番は必ず回す
-      if (action.node.prep !== false) await prepareHumanTurn(nodes, action.run, action.node);
-      await patchRunItem(
-        action.run.id,
-        action.node.id,
-        { status: "waiting", note: HUMAN_TURN_WAITING_NOTE },
-        ENGINE_ACTOR,
-        VIA,
+      if (!hasExecSlot()) return false;
+      startJob({ lane: "exec", nodeId: action.node.id, runId: action.run.id }, () =>
+        giveHumanTurn(nodes, action.run, action.node),
       );
-      log(`あなたの番へ: run=${action.run.id} node=${action.node.id} title=${action.node.title}`);
       return true;
     case "execute":
-      await executeRunItem(nodes, action.run, action.node);
-      return true;
+      return launchRunItem(nodes, action.run, action.node);
     case "none":
       break; // 通常タスクの候補が無ければ分岐アイテムを見る
   }

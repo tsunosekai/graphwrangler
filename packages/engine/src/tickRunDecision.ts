@@ -12,6 +12,7 @@ import {
 } from "./decisionRun.js";
 import { executeDecisionCore } from "./executor.js";
 import { truncate } from "./format.js";
+import { hasExecSlot, startJob } from "./jobs.js";
 import { log } from "./log.js";
 import type { Node, Run } from "./types.js";
 
@@ -125,7 +126,10 @@ export async function tickRunDecision(nodes: Node[], runningRuns: Run[]): Promis
       return true;
     case "execute-script":
     case "execute-ai":
-      await executeRunDecisionItem(action.run, action.node);
+      if (!hasExecSlot()) return false;
+      startJob({ lane: "exec", nodeId: action.node.id, runId: action.run.id }, () =>
+        executeRunDecisionItem(action.run, action.node),
+      );
       return true;
   }
 }

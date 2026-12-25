@@ -236,6 +236,15 @@ describe("buildThreadContextLines", () => {
     expect(buildThreadContextLines(messages)).toHaveLength(0);
   });
 
+  it("人間が会話に書いた指示を拾い、AI の発言は拾わない", () => {
+    const lines = buildThreadContextLines([
+      message({ kind: "say", body: "2つにならないように決めて", author: { kind: "human" } }),
+      message({ kind: "say", body: "AI の返事", author: { kind: "agent", name: "x" } }),
+    ]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("2つにならないように決めて");
+  });
+
   it("末尾が実行失敗の status なら失敗文脈を足す（成功で上書きされていれば足さない）", () => {
     const fail = [message({ kind: "status", body: "実行失敗（自律リトライ 1/2）: timeout" })];
     expect(buildThreadContextLines(fail).join("\n")).toContain("timeout");
